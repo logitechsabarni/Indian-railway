@@ -1,0 +1,27 @@
+╔══════════════════════════════════════════════════════╗
+║   🚄 INDIAN RAILWAYS INTELLIGENCE HUB - v2.0         ║
+║   Enhanced Edition with AI Assistant & Advanced Charts║
+╚══════════════════════════════════════════════════════╝
+
+QUICK START:
+  pip install -r requirements.txt
+  streamlit run indian_railway_app.py
+
+NEW IN v2.0:
+  ✅ 8 Tabs (was 5)
+  ✅ AI Assistant with context-aware responses
+  ✅ 25+ visualizations (bar, pie, scatter, heatmap, radar, etc.)
+  ✅ Ensemble ML (RandomForest + GradientBoosting)
+  ✅ Route Network Map
+  ✅ Booking & Fare Insights tab
+  ✅ 30-day historical performance charts
+  ✅ Zone performance radar chart
+  ✅ Distance matrix heatmap
+  ✅ Dual-axis charts
+  ✅ Feature importance visualization
+  ✅ Hourly 24h delay forecast
+  ✅ Premium dark UI with Rajdhani/Nunito fonts
+  ✅ 12 trains (was 8) in database
+  ✅ Fare data per train class
+  ✅ Booking demand heatmap
+  ✅ Animated live badge & signal dots
