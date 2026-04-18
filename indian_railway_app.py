@@ -625,6 +625,17 @@ with st.sidebar:
             st.markdown(f"<div style='font-size:13px; color:#7a9bb5; padding:4px 0;'>🔹 {h}</div>", unsafe_allow_html=True)
 
 # ========================
+# ACTIVE TRAINS (reacts to sidebar filters)
+# ========================
+active_trains = [
+    t for t in TRAINS_DATABASE
+    if t['category'] in category_filter and
+    (city_filter == "All Cities" or t['source'] == city_filter or t['destination'] == city_filter)
+]
+if not active_trains:
+    active_trains = TRAINS_DATABASE  # fallback so nothing breaks
+
+# ========================
 # HERO HEADER
 # ========================
 st.markdown(f"""
@@ -648,18 +659,18 @@ st.markdown(f"""
 # TOP KPI ROW
 # ========================
 all_signals_flat = []
-for t in TRAINS_DATABASE:
+for t in active_trains:
     sigs = get_signals(t)
     all_signals_flat.extend(sigs)
 
-total_trains = len(TRAINS_DATABASE)
+total_trains = len(active_trains)
 red_count_total = len([s for s in all_signals_flat if s['signal'] == 'Red'])
 yellow_count_total = len([s for s in all_signals_flat if s['signal'] == 'Yellow'])
 green_count_total = len([s for s in all_signals_flat if s['signal'] == 'Green'])
-delayed_count = len([t for t in TRAINS_DATABASE if any(s['signal'] == 'Red' for s in get_signals(t))])
+delayed_count = len([t for t in active_trains if any(s['signal'] == 'Red' for s in get_signals(t))])
 on_time_count = total_trains - delayed_count
-on_time_pct = (on_time_count / total_trains) * 100
-avg_dist = np.mean([t['distance'] for t in TRAINS_DATABASE])
+on_time_pct = (on_time_count / total_trains) * 100 if total_trains else 0
+avg_dist = np.mean([t['distance'] for t in active_trains]) if active_trains else 0
 
 k1, k2, k3, k4, k5, k6 = st.columns(6)
 kpi_data = [
@@ -707,10 +718,7 @@ with tab1:
 
     col_sel, col_btn = st.columns([4, 1])
     with col_sel:
-        filtered_trains = [t for t in TRAINS_DATABASE if
-            t['category'] in category_filter and
-            (city_filter == "All Cities" or t['source'] == city_filter or t['destination'] == city_filter)
-        ]
+        filtered_trains = active_trains
         route_options = [f"{t['name']} ({t['number']}) — {t['source']} → {t['destination']}" for t in filtered_trains]
         selected_route_str = st.selectbox("Select train to track:", route_options if route_options else ["No trains match filter"])
     with col_btn:
@@ -845,9 +853,9 @@ with tab1:
 with tab2:
     st.markdown('<div class="section-header"><span class="section-title">📊 Analytics Dashboard</span><div class="section-line"></div></div>', unsafe_allow_html=True)
 
-    # Build analytics dataframe
+    # Build analytics dataframe — uses active_trains (respects sidebar filters)
     rows = []
-    for t in TRAINS_DATABASE:
+    for t in active_trains:
         sigs = get_signals(t)
         r = len([s for s in sigs if s['signal'] == 'Red'])
         y = len([s for s in sigs if s['signal'] == 'Yellow'])
@@ -981,16 +989,16 @@ with tab3:
     with col_f1:
         sig_filter = st.multiselect("Signal Types", ['Red', 'Yellow', 'Green'], default=['Red', 'Yellow'])
     with col_f2:
-        train_filter_s = st.multiselect("Trains", [t['name'] for t in TRAINS_DATABASE],
-                                        default=[t['name'] for t in TRAINS_DATABASE[:4]])
+        train_filter_s = st.multiselect("Trains", [t['name'] for t in active_trains],
+                                        default=[t['name'] for t in active_trains])
     with col_f3:
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("🔔 Subscribe Alerts"):
             st.success("✅ Alerts enabled!")
 
-    # Build all signals df
+    # Build signals df from active_trains only
     all_sig_rows = []
-    for t in TRAINS_DATABASE:
+    for t in active_trains:
         for s in get_signals(t):
             all_sig_rows.append({
                 'Train': t['name'], 'Number': t['number'], 'Category': t['category'],
@@ -1067,9 +1075,10 @@ with tab4:
 
     pc1, pc2 = st.columns([3, 2])
     with pc1:
-        pred_train_str = st.selectbox("Select Train", [f"{t['name']} ({t['number']})" for t in TRAINS_DATABASE], key='pred_sel')
-        pred_idx = [f"{t['name']} ({t['number']})" for t in TRAINS_DATABASE].index(pred_train_str)
-        pred_train = TRAINS_DATABASE[pred_idx]
+        pred_train_options = [f"{t['name']} ({t['number']})" for t in active_trains]
+        pred_train_str = st.selectbox("Select Train", pred_train_options, key='pred_sel')
+        pred_idx = pred_train_options.index(pred_train_str)
+        pred_train = active_trains[pred_idx]
         pred_sigs = get_signals(pred_train)
 
         col_s1, col_s2 = st.columns(2)
@@ -1204,138 +1213,205 @@ with tab5:
         with col:
             if st.button(q, key=f"quickq_{i}", use_container_width=True):
                 st.session_state.chat_messages.append({"role": "user", "content": q})
+                st.session_state['_needs_reply'] = True
 
     st.markdown("<br>", unsafe_allow_html=True)
+
+    # AI Response logic — defined before we render chat so quick buttons work
+    def generate_ai_response(question):
+        q = question.lower()
+        delayed = [t for t in active_trains if any(s['signal'] == 'Red' for s in get_signals(t))]
+        on_time_list = [t for t in active_trains if not any(s['signal'] == 'Red' for s in get_signals(t))]
+
+        # --- delay / status ---
+        if any(w in q for w in ['delayed', 'late', 'delay', 'behind', 'on time', 'running late']):
+            if delayed:
+                names = ', '.join([f"**{t['name']}** ({t['number']})" for t in delayed])
+                est = sum(len([s for s in get_signals(t) if s['signal']=='Red'])*8 for t in delayed)
+                return (f"🔴 **{len(delayed)} train(s) delayed** out of {len(active_trains)} being monitored:\n\n"
+                        f"{names}\n\nEach red signal adds ~8 min. Total estimated delay across these trains: ~{est} min. "
+                        f"Check the Signals & Alerts tab for station-level details.")
+            else:
+                return (f"✅ **All {len(active_trains)} monitored trains are running on schedule!** "
+                        f"No red signals detected on any active route right now.")
+
+        # --- worst / most red signals ---
+        elif any(w in q for w in ['worst', 'most red', 'most signals', 'highest delay', 'most delayed']):
+            worst = max(active_trains, key=lambda t: len([s for s in get_signals(t) if s['signal']=='Red']))
+            rc = len([s for s in get_signals(worst) if s['signal']=='Red'])
+            yc = len([s for s in get_signals(worst) if s['signal']=='Yellow'])
+            return (f"⚠️ **Worst performer right now:** {worst['name']} ({worst['number']})\n\n"
+                    f"Route: {get_route_key(worst)}\n"
+                    f"🔴 Red signals: {rc} (+{rc*8} min delay)\n"
+                    f"🟡 Yellow signals: {yc} (+{yc*3} min caution)\n"
+                    f"Estimated total delay: **{rc*8 + yc*3} minutes**")
+
+        # --- best route / fastest ---
+        elif any(w in q for w in ['best route', 'fastest', 'quickest', 'recommend', 'suggest']):
+            # Check if specific cities mentioned
+            cities_mentioned = []
+            for t in active_trains:
+                if t['source'].lower() in q or t['destination'].lower() in q:
+                    cities_mentioned.append(t)
+            if cities_mentioned:
+                best = min(cities_mentioned, key=lambda t: len([s for s in get_signals(t) if s['signal']!='Green']))
+                return (f"🏆 **Best option for your route:** {best['name']} ({best['number']})\n\n"
+                        f"📍 {best['source']} → {best['destination']}\n"
+                        f"⏰ Departs: {best['departure']} | Arrives: {best['arrival']}\n"
+                        f"🛤️ Distance: {best['distance']} km | Category: {best['category']}\n"
+                        f"Signal health: {'✅ All clear' if not any(s['signal']=='Red' for s in get_signals(best)) else '⚠️ Some delays'}")
+            else:
+                rajdhanis = [t for t in active_trains if t['category'] == 'Rajdhani']
+                if rajdhanis:
+                    best = min(rajdhanis, key=lambda t: len([s for s in get_signals(t) if s['signal']=='Red']))
+                    return (f"🏆 **Top pick from current filters:** {best['name']} ({best['number']})\n\n"
+                            f"📍 {best['source']} → {best['destination']} | {best['distance']} km\n"
+                            f"Currently: {'✅ On time' if not any(s['signal']=='Red' for s in get_signals(best)) else '⚠️ Minor delays'}\n\n"
+                            f"Rajdhani trains offer the best speed + comfort for long-distance journeys.")
+                else:
+                    t = min(active_trains, key=lambda t: len([s for s in get_signals(t) if s['signal']!='Green']))
+                    return f"🏆 **Cleanest signal route right now:** {t['name']} — {get_route_key(t)}"
+
+        # --- Rajdhani vs Shatabdi comparison ---
+        elif any(w in q for w in ['rajdhani', 'shatabdi', 'compare', 'vs', 'versus', 'difference between']):
+            rj = [t for t in active_trains if t['category']=='Rajdhani']
+            sh = [t for t in active_trains if t['category']=='Shatabdi']
+            rj_info = f"{len(rj)} Rajdhani train(s) in current view" if rj else "No Rajdhani in current filter"
+            sh_info = f"{len(sh)} Shatabdi train(s) in current view" if sh else "No Shatabdi in current filter"
+            return (f"⚖️ **Rajdhani vs Shatabdi — Current Selection:**\n\n"
+                    f"**Rajdhani** 👑 ({rj_info})\n"
+                    f"• Overnight, long-distance (avg {int(np.mean([t['distance'] for t in rj])) if rj else 'N/A'} km)\n"
+                    f"• All meals included, priority routing\n"
+                    f"• Best for: overnight travel across states\n\n"
+                    f"**Shatabdi** ⚡ ({sh_info})\n"
+                    f"• Day intercity (avg {int(np.mean([t['distance'] for t in sh])) if sh else 'N/A'} km)\n"
+                    f"• Breakfast & tea included, faster acceleration\n"
+                    f"• Best for: same-day return trips\n\n"
+                    f"**Bottom line:** Long overnight? → Rajdhani. Day trip? → Shatabdi!")
+
+        # --- schedule / timing ---
+        elif any(w in q for w in ['schedule', 'timing', 'when', 'depart', 'arrive', 'time']):
+            name_matches = [t for t in active_trains if
+                            any(word in q for word in t['name'].lower().split() if len(word) > 3)]
+            if name_matches:
+                t = name_matches[0]
+                sigs = get_signals(t)
+                delay_est = len([s for s in sigs if s['signal']=='Red'])*8 + len([s for s in sigs if s['signal']=='Yellow'])*3
+                pred_arr = (datetime.strptime(t['arrival'],'%H:%M') + timedelta(minutes=delay_est)).strftime('%H:%M')
+                return (f"🕐 **{t['name']} ({t['number']}) Schedule:**\n\n"
+                        f"📍 From: **{t['source']}** at **{t['departure']}**\n"
+                        f"🎯 To: **{t['destination']}** at **{t['arrival']}** (scheduled)\n"
+                        f"🔮 Predicted arrival: **{pred_arr}** ({'+'+str(delay_est)+' min' if delay_est>0 else 'on time'})\n"
+                        f"🛤️ Distance: {t['distance']} km | Category: {t['category']}")
+            else:
+                lines = []
+                for t in active_trains[:5]:
+                    lines.append(f"• **{t['name']}**: {t['source']} {t['departure']} → {t['destination']} {t['arrival']}")
+                return "🗓️ **Schedules for current selection:**\n\n" + "\n".join(lines) + \
+                       ("\n\n...and more. Name a specific train for full details!" if len(active_trains)>5 else "")
+
+        # --- fare / booking / price ---
+        elif any(w in q for w in ['fare', 'price', 'cost', 'ticket', 'booking', 'cheap', 'expensive']):
+            fare_info = []
+            for t in active_trains:
+                fares = []
+                if 'fare_1A' in t: fares.append(f"1A: ₹{t['fare_1A']}")
+                if 'fare_2A' in t: fares.append(f"2A: ₹{t['fare_2A']}")
+                if 'fare_CC' in t: fares.append(f"CC: ₹{t['fare_CC']}")
+                if 'fare_SL' in t: fares.append(f"SL: ₹{t['fare_SL']}")
+                if fares:
+                    fare_info.append(f"• **{t['name']}**: {', '.join(fares)}")
+            fare_block = "\n".join(fare_info[:6]) if fare_info else "No fare data for current selection."
+            cheapest = min([t for t in active_trains if 'fare_2A' in t], key=lambda t: t['fare_2A'], default=None)
+            return (f"🎫 **Fares for current selection:**\n\n{fare_block}\n\n"
+                    + (f"💡 **Best value (2A):** {cheapest['name']} at ₹{cheapest['fare_2A']} "
+                       f"(₹{cheapest['fare_2A']/cheapest['distance']:.2f}/km)" if cheapest else "")
+                    + "\n\n📱 Book on IRCTC app — open 120 days in advance for best availability!")
+
+        # --- signal status ---
+        elif any(w in q for w in ['signal', 'red signal', 'green signal', 'yellow', 'caution', 'clear']):
+            total_r = sum(len([s for s in get_signals(t) if s['signal']=='Red']) for t in active_trains)
+            total_y = sum(len([s for s in get_signals(t) if s['signal']=='Yellow']) for t in active_trains)
+            total_g = sum(len([s for s in get_signals(t) if s['signal']=='Green']) for t in active_trains)
+            health = int(total_g / max(total_r+total_y+total_g, 1) * 100)
+            return (f"🚦 **Signal health for {len(active_trains)} selected trains:**\n\n"
+                    f"🟢 Green (Clear): **{total_g}** signals\n"
+                    f"🟡 Yellow (Caution): **{total_y}** signals\n"
+                    f"🔴 Red (Stop): **{total_r}** signals\n\n"
+                    f"Overall network health: **{health}%** ({'✅ Good' if health>75 else '⚠️ Moderate' if health>50 else '🚨 Poor'})\n\n"
+                    f"Check the Signals & Alerts tab for station-level details.")
+
+        # --- network summary / count ---
+        elif any(w in q for w in ['how many', 'total', 'count', 'network', 'summary', 'overview']):
+            cats = {}
+            for t in active_trains: cats[t['category']] = cats.get(t['category'],0)+1
+            cat_str = ", ".join([f"{v} {k}" for k,v in cats.items()])
+            return (f"📊 **Network Summary ({len(active_trains)} trains selected):**\n\n"
+                    f"🚂 Categories: {cat_str}\n"
+                    f"🏙️ Cities covered: {len(set([t['source'] for t in active_trains]+[t['destination'] for t in active_trains]))}\n"
+                    f"📍 Active routes: {len(active_trains)}\n"
+                    f"✅ On-time: {len(on_time_list)} | 🔴 Delayed: {len(delayed)}\n"
+                    f"⏱️ On-time rate: **{len(on_time_list)/max(len(active_trains),1)*100:.0f}%**\n\n"
+                    f"Use sidebar filters to drill into a specific city or category!")
+
+        # --- hello / help ---
+        elif any(w in q for w in ['hello', 'hi', 'hey', 'help', 'what can', 'what do']):
+            return (f"👋 **Hello! I'm your AI Railway Assistant.**\n\n"
+                    f"I'm currently watching **{len(active_trains)} trains** based on your sidebar filters.\n\n"
+                    f"I can help with:\n"
+                    f"🔴 **Delay status** — which trains are late right now\n"
+                    f"📅 **Schedules** — departure & predicted arrival times\n"
+                    f"🏆 **Route recommendations** — best train for your journey\n"
+                    f"🚦 **Signal health** — red/yellow/green breakdown\n"
+                    f"🎫 **Fares & booking** — class-wise prices & tips\n"
+                    f"⚖️ **Comparisons** — Rajdhani vs Shatabdi etc.\n\n"
+                    f"Just ask me anything!")
+
+        # --- fallback ---
+        else:
+            active_red = sum(len([s for s in get_signals(t) if s['signal']=='Red']) for t in active_trains)
+            return (f"🤔 I'm not sure exactly what you're asking, but here's a quick snapshot:\n\n"
+                    f"Currently tracking **{len(active_trains)} trains** — "
+                    f"**{len(on_time_list)} on time**, **{len(delayed)} delayed**.\n"
+                    f"Active red signals across network: **{active_red}**\n\n"
+                    f"Try asking: 'Which trains are delayed?', 'Show me fares', "
+                    f"'Best route Mumbai to Delhi', or 'Signal status'.")
+
+    # Process pending reply (from quick buttons or form)
+    if st.session_state.chat_messages and st.session_state.chat_messages[-1]['role'] == 'user':
+        if st.session_state.get('_needs_reply', False) or st.session_state.get('_form_submitted', False):
+            response = generate_ai_response(st.session_state.chat_messages[-1]['content'])
+            st.session_state.chat_messages.append({"role": "assistant", "content": response})
+            st.session_state['_needs_reply'] = False
+            st.session_state['_form_submitted'] = False
+            st.rerun()
 
     # Chat display
     chat_container = st.container()
     with chat_container:
+        if not st.session_state.chat_messages:
+            st.markdown('<div class="info-box">💬 No messages yet — click a quick question above or type below!</div>', unsafe_allow_html=True)
         for msg in st.session_state.chat_messages[-20:]:
             if msg['role'] == 'user':
                 st.markdown(f'<div class="ai-chat-bubble-user">👤 {msg["content"]}</div>', unsafe_allow_html=True)
             else:
-                st.markdown(f'<div class="ai-chat-bubble-bot"><span class="ai-avatar">🤖</span>{msg["content"]}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="ai-chat-bubble-bot"><span class="ai-avatar">🤖</span> {msg["content"]}</div>', unsafe_allow_html=True)
 
-    # AI Response logic
-    def generate_ai_response(question):
-        q = question.lower()
-
-        # Build context
-        delayed = [t for t in TRAINS_DATABASE if any(s['signal'] == 'Red' for s in get_signals(t))]
-        on_time = [t for t in TRAINS_DATABASE if not any(s['signal'] == 'Red' for s in get_signals(t))]
-
-        if any(w in q for w in ['delayed', 'late', 'delay', 'behind']):
-            if delayed:
-                names = ', '.join([t['name'] for t in delayed])
-                return f"🔴 **Currently delayed trains:** {names}\n\nThese trains have active red signals on their routes. Red signals typically add 8-15 minutes delay per occurrence. I recommend checking the Signals & Alerts tab for real-time updates."
-            else:
-                return "✅ **Great news!** No trains are currently experiencing major delays from red signals. All routes appear clear!"
-
-        elif any(w in q for w in ['best route', 'fastest', 'quickest']):
-            rajdhanis = [t for t in TRAINS_DATABASE if t['category'] == 'Rajdhani']
-            r = random.choice(rajdhanis)
-            return f"🏆 **Best recommendation:** The **{r['name']} ({r['number']})** is an excellent choice! It covers {r['distance']} km with premium amenities. Rajdhani trains are the fastest long-distance trains with on-board meals included."
-
-        elif any(w in q for w in ['rajdhani', 'shatabdi', 'compare', 'vs', 'difference']):
-            return """⚖️ **Rajdhani vs Shatabdi:**
-
-**Rajdhani Express** 🏅
-• Overnight long-distance (500–3000km)
-• All meals included
-• Runs 6 days/week typically
-• Priority signal clearance
-
-**Shatabdi Express** ⚡
-• Day intercity (200–700km)
-• Breakfast/tea included
-• Faster acceleration, more frequent stops
-• Comfortable Chair Car seating
-
-**Bottom line:** For overnight journeys → Rajdhani. For same-day return → Shatabdi!"""
-
-        elif any(w in q for w in ['red signal', 'most red', 'worst']):
-            worst = max(TRAINS_DATABASE, key=lambda t: len([s for s in get_signals(t) if s['signal'] == 'Red']))
-            reds = len([s for s in get_signals(worst) if s['signal'] == 'Red'])
-            return f"⚠️ **Most red signals:** The **{worst['name']}** ({get_route_key(worst)}) currently has **{reds} red signal(s)** on its route. This could cause delays of up to {reds * 8}-{reds * 15} minutes."
-
-        elif any(w in q for w in ['schedule', 'timing', 'when', 'depart', 'arrive']):
-            name_matches = [t for t in TRAINS_DATABASE if any(w in q for w in t['name'].lower().split())]
-            if name_matches:
-                t = name_matches[0]
-                return f"🕐 **{t['name']} Schedule:**\n• Departs {t['source']}: **{t['departure']}**\n• Arrives {t['destination']}: **{t['arrival']}**\n• Distance: {t['distance']} km\n• Category: {t['category']}"
-            else:
-                return "I can show you train schedules! Please mention the train name (e.g., 'Rajdhani', 'Shatabdi', 'Brahmaputra Mail') and I'll look it up for you."
-
-        elif any(w in q for w in ['booking', 'ticket', 'fare', 'price', 'cost']):
-            return """🎫 **Booking Tips for Indian Railways:**
-
-1. **IRCTC app/website** — Book up to 120 days in advance
-2. **Tatkal quota** — Opens 1 day before, higher fare
-3. **Best time to book** — Between 8-10 AM on quota opening day
-4. **Class comparison:**
-   • 1A (First AC) — Most premium, 4-berth cabins
-   • 2A (Second AC) — 2-tier, very popular
-   • 3A (Third AC) — 3-tier, economical
-   • SL (Sleeper) — No AC, budget option
-
-💡 **Pro tip:** Premium Tatkal opens 2 days before for higher fares but better availability!"""
-
-        elif any(w in q for w in ['station', 'platform', 'pnr', 'status']):
-            return "🏠 **Station & PNR enquiry:** For live PNR status, visit **indianrailways.gov.in** or the official IRCTC app. I can show you real-time signal data and delay predictions from the Analytics and Predictor tabs!"
-
-        elif any(w in q for w in ['hello', 'hi', 'hey', 'help', 'what can']):
-            return """👋 **Hello! I'm your AI Railway Assistant.**
-
-I can help you with:
-🔍 **Train tracking** — Current status, delays
-📊 **Analytics** — Routes, signal health, trends
-🔮 **Predictions** — ML-powered delay forecasting
-🎫 **Booking tips** — Best strategies for tickets
-🗺️ **Route planning** — Best trains for your journey
-⚠️ **Alerts** — Signal status and caution zones
-
-Just ask me anything about Indian Railways!"""
-
-        elif any(w in q for w in ['total', 'how many', 'count', 'network']):
-            return f"""📊 **Network Summary:**
-• **{len(TRAINS_DATABASE)} trains** currently being monitored
-• **{len(set([t['source'] for t in TRAINS_DATABASE] + [t['destination'] for t in TRAINS_DATABASE]))} cities** covered
-• **{len(TRAINS_DATABASE)}** unique routes tracked
-• **{on_time_pct:.0f}%** on-time performance today
-• **{red_count_total}** active red signals
-• **{yellow_count_total}** caution zones"""
-
-        else:
-            responses = [
-                f"🤔 Interesting question! Based on current data, I can see {len(delayed)} trains are experiencing delays and {len(on_time)} are running on time. Could you be more specific about which aspect of Indian Railways you'd like to know about?",
-                f"🧠 I'm analyzing the railway network data... Currently monitoring {len(TRAINS_DATABASE)} trains across multiple routes. Try asking me about delays, schedules, or booking tips!",
-                f"🚂 From my real-time data: The network has {on_time_pct:.0f}% on-time performance right now. Ask me about specific trains, routes, or predictions!",
-            ]
-            return random.choice(responses)
-
-    # Process any quick button presses
-    if st.session_state.chat_messages and st.session_state.chat_messages[-1]['role'] == 'user':
-        last_user = st.session_state.chat_messages[-1]
-        if len(st.session_state.chat_messages) == 1 or st.session_state.chat_messages[-2]['role'] == 'user':
-            response = generate_ai_response(last_user['content'])
-            st.session_state.chat_messages.append({"role": "assistant", "content": response})
-            st.rerun()
-
-    # Input
+    # Chat input form
     with st.form("chat_form", clear_on_submit=True):
         inp_col, btn_col = st.columns([5, 1])
         with inp_col:
-            user_input = st.text_input("Ask about trains, routes, delays, booking...", placeholder="e.g. Which train is fastest from Mumbai to Delhi?", label_visibility="collapsed")
+            user_input = st.text_input("Ask about trains, routes, delays, booking...",
+                                       placeholder="e.g. Which trains are delayed? / Show fares / Best route Mumbai to Delhi",
+                                       label_visibility="collapsed")
         with btn_col:
             submitted = st.form_submit_button("Send 🚀")
 
     if submitted and user_input.strip():
         st.session_state.chat_messages.append({"role": "user", "content": user_input.strip()})
-        response = generate_ai_response(user_input.strip())
-        st.session_state.chat_messages.append({"role": "assistant", "content": response})
+        st.session_state['_form_submitted'] = True
         st.rerun()
 
-    # Clear button
     if st.session_state.chat_messages:
         if st.button("🗑️ Clear Chat"):
             st.session_state.chat_messages = []
@@ -1347,12 +1423,15 @@ Just ask me anything about Indian Railways!"""
 with tab6:
     st.markdown('<div class="section-header"><span class="section-title">📈 Network Statistics & Performance</span><div class="section-line"></div></div>', unsafe_allow_html=True)
 
-    # Simulate 30-day historical data
-    np.random.seed(123)
+    # Simulate 30-day historical data — seed based on active_trains so it changes with filters
+    seed_val = sum(hash(t['number']) for t in active_trains) % 10000
+    np.random.seed(seed_val)
     days = pd.date_range(end=datetime.today(), periods=30, freq='D')
-    daily_ontime = np.clip(np.random.normal(75, 8, 30), 50, 98)
-    daily_avg_delay = np.clip(np.random.normal(12, 5, 30), 0, 60)
-    daily_trains = np.random.randint(400, 600, 30)
+    base_ontime = 60 + min(len(active_trains) * 2, 25)
+    daily_ontime = np.clip(np.random.normal(base_ontime, 8, 30), 50, 98)
+    base_delay = max(5, 20 - len(active_trains))
+    daily_avg_delay = np.clip(np.random.normal(base_delay, 5, 30), 0, 60)
+    daily_trains = np.random.randint(max(50, len(active_trains)*30), max(100, len(active_trains)*50), 30)
 
     # KPIs
     kc1, kc2, kc3, kc4 = st.columns(4)
@@ -1436,9 +1515,9 @@ with tab6:
         st.plotly_chart(fig_dual, use_container_width=True)
 
     with sc4:
-        # Category pie with explode
+        # Category pie — based on active_trains
         cat_counts = {}
-        for t in TRAINS_DATABASE:
+        for t in active_trains:
             cat_counts[t['category']] = cat_counts.get(t['category'], 0) + 1
         fig_cat_pie = go.Figure(go.Pie(
             labels=list(cat_counts.keys()), values=list(cat_counts.values()),
@@ -1486,8 +1565,8 @@ with tab6:
 with tab7:
     st.markdown('<div class="section-header"><span class="section-title">🗺️ Route Explorer</span><div class="section-line"></div></div>', unsafe_allow_html=True)
 
-    # City network graph (connections)
-    city_pairs = [(t['source'], t['destination'], t['distance'], t['name'], t['category']) for t in TRAINS_DATABASE]
+    # City network graph — based on active_trains only
+    city_pairs = [(t['source'], t['destination'], t['distance'], t['name'], t['category']) for t in active_trains]
     city_pos = {
         'Delhi': (77.2, 28.6), 'Mumbai': (72.8, 19.1), 'Kolkata': (88.4, 22.6),
         'Chennai': (80.3, 13.1), 'Agra': (78.0, 27.2), 'Guwahati': (91.7, 26.1),
@@ -1513,17 +1592,21 @@ with tab7:
     cities = list(city_pos.keys())
     cx = [city_pos[c][0] for c in cities]
     cy = [city_pos[c][1] for c in cities]
-    train_counts = {c: sum(1 for t in TRAINS_DATABASE if t['source']==c or t['destination']==c) for c in cities}
+    train_counts = {c: sum(1 for t in active_trains if t['source']==c or t['destination']==c) for c in cities}
+    # Only show cities that appear in active routes
+    active_cities = [c for c in cities if train_counts.get(c, 0) > 0]
+    acx = [city_pos[c][0] for c in active_cities]
+    acy = [city_pos[c][1] for c in active_cities]
     fig_map.add_trace(go.Scatter(
-        x=cx, y=cy, mode='markers+text',
-        marker=dict(size=[10 + train_counts.get(c,0)*6 for c in cities],
+        x=acx, y=acy, mode='markers+text',
+        marker=dict(size=[10 + train_counts.get(c,0)*6 for c in active_cities],
                    color='#00e5ff', opacity=0.9,
                    line=dict(color='white', width=1.5)),
-        text=cities, textposition='top center',
+        text=active_cities, textposition='top center',
         textfont=dict(color='#e2f4ff', size=11),
         name='Cities',
         hovertemplate='<b>%{text}</b><br>Connections: %{customdata}<extra></extra>',
-        customdata=[train_counts.get(c, 0) for c in cities]
+        customdata=[train_counts.get(c, 0) for c in active_cities]
     ))
     fig_map.update_layout(
         title="Indian Railways Network Map (Schematic)",
@@ -1539,9 +1622,13 @@ with tab7:
                                font=dict(color=col, size=11), xanchor='left')
     st.plotly_chart(fig_map, use_container_width=True)
 
-    # Distance matrix
     st.markdown("### 📏 Route Distance Matrix")
-    key_cities = ['Delhi', 'Mumbai', 'Kolkata', 'Chennai', 'Bengaluru', 'Bhopal', 'Patna']
+    key_cities_all = ['Delhi', 'Mumbai', 'Kolkata', 'Chennai', 'Bengaluru', 'Bhopal', 'Patna',
+                      'Agra', 'Guwahati', 'Coimbatore', 'Trivandrum']
+    active_city_set = set([t['source'] for t in active_trains] + [t['destination'] for t in active_trains])
+    key_cities = [c for c in key_cities_all if c in active_city_set]
+    if len(key_cities) < 2:
+        key_cities = list(active_city_set)[:8]
     distance_matrix = np.zeros((len(key_cities), len(key_cities)))
     known_d = {('Delhi','Agra'):240, ('Mumbai','Delhi'):1384, ('Kolkata','Guwahati'):1000,
                ('Chennai','Delhi'):2175, ('Delhi','Patna'):998, ('Delhi','Bhopal'):702,
@@ -1569,89 +1656,119 @@ with tab7:
 with tab8:
     st.markdown('<div class="section-header"><span class="section-title">🎫 Booking & Fare Insights</span><div class="section-line"></div></div>', unsafe_allow_html=True)
 
-    # Fare comparison
+    # Fare comparison — based on active_trains only
     fare_rows = []
-    for t in TRAINS_DATABASE:
-        if 'fare_1A' in t: fare_rows.append({'Train': t['name'], 'Class': '1A', 'Fare': t['fare_1A'], 'Category': t['category']})
-        if 'fare_2A' in t: fare_rows.append({'Train': t['name'], 'Class': '2A', 'Fare': t['fare_2A'], 'Category': t['category']})
-        if 'fare_CC' in t: fare_rows.append({'Train': t['name'], 'Class': 'CC', 'Fare': t['fare_CC'], 'Category': t['category']})
-        if 'fare_SL' in t: fare_rows.append({'Train': t['name'], 'Class': 'SL', 'Fare': t['fare_SL'], 'Category': t['category']})
-        if 'fare_2S' in t: fare_rows.append({'Train': t['name'], 'Class': '2S', 'Fare': t['fare_2S'], 'Category': t['category']})
-    fare_df = pd.DataFrame(fare_rows)
+    for t in active_trains:
+        if 'fare_1A' in t: fare_rows.append({'Train': t['name'], 'Class': '1A', 'Fare': t['fare_1A'], 'Category': t['category'], 'Distance': t['distance']})
+        if 'fare_2A' in t: fare_rows.append({'Train': t['name'], 'Class': '2A', 'Fare': t['fare_2A'], 'Category': t['category'], 'Distance': t['distance']})
+        if 'fare_CC' in t: fare_rows.append({'Train': t['name'], 'Class': 'CC', 'Fare': t['fare_CC'], 'Category': t['category'], 'Distance': t['distance']})
+        if 'fare_SL' in t: fare_rows.append({'Train': t['name'], 'Class': 'SL', 'Fare': t['fare_SL'], 'Category': t['category'], 'Distance': t['distance']})
+        if 'fare_2S' in t: fare_rows.append({'Train': t['name'], 'Class': '2S', 'Fare': t['fare_2S'], 'Category': t['category'], 'Distance': t['distance']})
 
-    fc1, fc2 = st.columns(2)
+    if not fare_rows:
+        st.markdown('<div class="warn-box">⚠️ No fare data for current filter. Try selecting different categories or cities from the sidebar.</div>', unsafe_allow_html=True)
+    else:
+        fare_df = pd.DataFrame(fare_rows)
 
-    with fc1:
-        fig_fare = px.bar(fare_df[fare_df['Class'].isin(['1A','2A'])],
-                          x='Train', y='Fare', color='Class', barmode='group',
-                          color_discrete_map={'1A':'#f59e0b','2A':'#00e5ff'},
-                          title="AC Class Fare Comparison (₹)",
-                          labels={'Fare': 'Fare (₹)'})
-        fig_fare.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
-                               plot_bgcolor='rgba(0,0,0,0.05)', height=360,
-                               xaxis_tickangle=-30, margin=dict(b=80))
-        st.plotly_chart(fig_fare, use_container_width=True)
+        fc1, fc2 = st.columns(2)
 
-    with fc2:
-        # Value for money: fare per km
-        vfm_rows = []
-        for t in TRAINS_DATABASE:
-            if 'fare_2A' in t:
-                vfm_rows.append({'Train': t['name'], 'Fare/km': t['fare_2A']/t['distance'], 'Category': t['category']})
-        vfm_df = pd.DataFrame(vfm_rows).sort_values('Fare/km')
-        fig_vfm = px.bar(vfm_df, x='Train', y='Fare/km', color='Category',
-                         title="Value for Money — 2A Fare per km (₹/km)",
-                         color_discrete_sequence=['#00e5ff','#7c3aed','#10b981','#f59e0b','#ef4444'],
-                         text=vfm_df['Fare/km'].round(2))
-        fig_vfm.update_traces(texttemplate='₹%{text}', textposition='outside')
-        fig_vfm.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
-                              plot_bgcolor='rgba(0,0,0,0.05)', height=360, showlegend=True,
-                              xaxis_tickangle=-30, margin=dict(b=80))
-        st.plotly_chart(fig_vfm, use_container_width=True)
+        with fc1:
+            ac_df = fare_df[fare_df['Class'].isin(['1A', '2A'])]
+            if ac_df.empty:
+                st.markdown('<div class="info-box">No 1A/2A data for this selection.</div>', unsafe_allow_html=True)
+            else:
+                fig_fare = px.bar(ac_df, x='Train', y='Fare', color='Class', barmode='group',
+                                  color_discrete_map={'1A': '#f59e0b', '2A': '#00e5ff'},
+                                  title=f"AC Class Fares — {len(active_trains)} trains (₹)",
+                                  labels={'Fare': 'Fare (₹)'})
+                fig_fare.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
+                                       plot_bgcolor='rgba(0,0,0,0.05)', height=360,
+                                       xaxis_tickangle=-30, margin=dict(b=80))
+                st.plotly_chart(fig_fare, use_container_width=True)
 
-    # Booking demand heatmap (simulated)
-    st.markdown("### 📅 Simulated Booking Demand (Next 7 Days)")
-    hours_of_day = [f"{h:02d}:00" for h in range(0, 24, 2)]
-    days_of_week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-    np.random.seed(99)
-    demand = np.random.randint(20, 100, (7, 12))
-    demand[4, 8:12] = np.random.randint(85, 100, 4)   # Friday evening peak
-    demand[6, 6:10] = np.random.randint(80, 95, 4)    # Sunday morning
+        with fc2:
+            vfm_rows = [{'Train': t['name'], 'Fare/km': round(t['fare_2A'] / t['distance'], 2),
+                         'Category': t['category']}
+                        for t in active_trains if 'fare_2A' in t]
+            if not vfm_rows:
+                st.markdown('<div class="info-box">No 2A fare data for value-for-money chart.</div>', unsafe_allow_html=True)
+            else:
+                vfm_df = pd.DataFrame(vfm_rows).sort_values('Fare/km')
+                fig_vfm = px.bar(vfm_df, x='Train', y='Fare/km', color='Category',
+                                 title=f"Value for Money — 2A Fare/km ({len(vfm_rows)} trains)",
+                                 color_discrete_sequence=['#00e5ff', '#7c3aed', '#10b981', '#f59e0b', '#ef4444'],
+                                 text=vfm_df['Fare/km'])
+                fig_vfm.update_traces(texttemplate='₹%{text}', textposition='outside')
+                fig_vfm.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
+                                      plot_bgcolor='rgba(0,0,0,0.05)', height=360,
+                                      xaxis_tickangle=-30, margin=dict(b=80))
+                st.plotly_chart(fig_vfm, use_container_width=True)
 
-    fig_demand = px.imshow(demand, x=hours_of_day, y=days_of_week,
-                           color_continuous_scale='YlOrRd',
-                           title="Booking Demand Heatmap (% capacity)",
-                           labels=dict(color="Demand %"),
-                           text_auto=True)
-    fig_demand.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)', height=360)
-    st.plotly_chart(fig_demand, use_container_width=True)
+        # Booking demand heatmap — peaks derived from actual departure hours
+        st.markdown("### 📅 Booking Demand Heatmap (Based on Selected Trains)")
+        hours_of_day = [f"{h:02d}:00" for h in range(0, 24, 2)]
+        days_of_week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+        demand_seed = sum(hash(t['number']) for t in active_trains) % 9999
+        np.random.seed(demand_seed)
+        demand = np.random.randint(20, 80, (7, 12))
+        for t in active_trains:
+            dep_h = int(t['departure'].split(':')[0])
+            h_idx = min(dep_h // 2, 11)
+            demand[:, h_idx] = np.clip(demand[:, h_idx] + np.random.randint(10, 30, 7), 0, 100)
+        demand[4, 8:12] = np.clip(demand[4, 8:12] + 20, 0, 100)
+        demand[6, 6:10] = np.clip(demand[6, 6:10] + 15, 0, 100)
 
-    # Class popularity pie
-    bc1, bc2 = st.columns(2)
-    with bc1:
-        class_share = {'Sleeper (SL)': 45, '3rd AC (3A)': 28, '2nd AC (2A)': 15, '1st AC (1A)': 5, 'Chair Car': 7}
-        fig_class = go.Figure(go.Pie(
-            labels=list(class_share.keys()), values=list(class_share.values()),
-            marker_colors=['#10b981','#00e5ff','#7c3aed','#f59e0b','#ef4444'],
-            hole=0.4
-        ))
-        fig_class.update_layout(title="Booking Share by Class",
-                                template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
-                                height=340, legend=dict(orientation='h', y=-0.15))
-        st.plotly_chart(fig_class, use_container_width=True)
+        fig_demand = px.imshow(demand, x=hours_of_day, y=days_of_week,
+                               color_continuous_scale='YlOrRd',
+                               title="Seat Demand Heatmap (% capacity) — reflects departure hours of selected trains",
+                               labels=dict(color="Demand %"), text_auto=True)
+        fig_demand.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)', height=360)
+        st.plotly_chart(fig_demand, use_container_width=True)
 
-    with bc2:
-        # Fare by distance scatter
-        fig_fd = px.scatter(fare_df[fare_df['Class']=='2A'].merge(
-            pd.DataFrame([{'Train': t['name'], 'Distance': t['distance']} for t in TRAINS_DATABASE]),
-            on='Train'), x='Distance', y='Fare', color='Category',
-            size='Fare', hover_name='Train',
-            title="Fare vs Distance (2A Class)",
-            labels={'Fare': '2A Fare (₹)', 'Distance': 'Route Distance (km)'},
-            color_discrete_sequence=['#00e5ff','#7c3aed','#10b981','#f59e0b'])
-        fig_fd.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
-                             plot_bgcolor='rgba(0,0,0,0.05)', height=340)
-        st.plotly_chart(fig_fd, use_container_width=True)
+        # Class availability pie + fare vs distance
+        bc1, bc2 = st.columns(2)
+        with bc1:
+            class_label_map = {'fare_1A': '1st AC (1A)', 'fare_2A': '2nd AC (2A)',
+                               'fare_CC': 'Chair Car (CC)', 'fare_SL': 'Sleeper (SL)', 'fare_2S': '2nd Sitting (2S)'}
+            class_counts = {}
+            for t in active_trains:
+                for k, label in class_label_map.items():
+                    if k in t:
+                        class_counts[label] = class_counts.get(label, 0) + 1
+            if class_counts:
+                fig_class = go.Figure(go.Pie(
+                    labels=list(class_counts.keys()), values=list(class_counts.values()),
+                    marker_colors=['#f59e0b', '#00e5ff', '#10b981', '#7c3aed', '#ef4444'],
+                    hole=0.4
+                ))
+                fig_class.update_layout(
+                    title=f"Available Classes — {len(active_trains)} trains",
+                    template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
+                    height=340, legend=dict(orientation='h', y=-0.15))
+                st.plotly_chart(fig_class, use_container_width=True)
+
+        with bc2:
+            fare2a = fare_df[fare_df['Class'] == '2A']
+            if not fare2a.empty:
+                fig_fd = px.scatter(fare2a, x='Distance', y='Fare', color='Category',
+                                    size='Fare', hover_name='Train',
+                                    title=f"2A Fare vs Distance — {len(fare2a)} trains",
+                                    labels={'Fare': '2A Fare (₹)', 'Distance': 'Distance (km)'},
+                                    color_discrete_sequence=['#00e5ff', '#7c3aed', '#10b981', '#f59e0b', '#ef4444'])
+                fig_fd.update_layout(template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)',
+                                     plot_bgcolor='rgba(0,0,0,0.05)', height=340)
+                st.plotly_chart(fig_fd, use_container_width=True)
+
+        # Summary table
+        st.markdown("### 📋 Fare Summary Table")
+        summary_rows = []
+        for t in active_trains:
+            row = {'Train': t['name'], 'Route': get_route_key(t), 'Category': t['category'], 'Distance (km)': t['distance']}
+            for k, label in [('fare_1A', '1A (₹)'), ('fare_2A', '2A (₹)'), ('fare_CC', 'CC (₹)'),
+                             ('fare_SL', 'SL (₹)'), ('fare_2S', '2S (₹)')]:
+                row[label] = t.get(k, '—')
+            summary_rows.append(row)
+        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
 # ========================
 # FOOTER
