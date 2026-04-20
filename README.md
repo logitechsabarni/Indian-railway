@@ -414,6 +414,28 @@ MIT License — open source, free to use and modify.
 - Indian Railways — inspiration and data reference
 
 ---
+## Google Services Integration
+This project can be extended using Google Cloud services such as:
+- Google Cloud AI for enhanced prediction models
+- Google BigQuery for large-scale train data analysis
+- Google Maps API for route visualization
+
+## Security Considerations
+- Input validation is applied to prevent incorrect data usage
+- No sensitive user data is stored
+- Safe model inference pipeline
+
+## Testing
+- Model performance validated using test dataset
+- Accuracy metrics evaluated
+- Edge cases considered during prediction
+
+## Accessibility
+- Simple and intuitive UI using Streamlit
+- Easy navigation for all users
+- Clear output visualization
+
+
 
 **Happy Tracking! 🚂💨**
 
